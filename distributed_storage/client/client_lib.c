@@ -8,6 +8,18 @@
 #include <errno.h>
 
 #define CHUNK_SIZE 50  // 50 bytes (small for testing)
+#define DRIVE_ONE "drive_one"
+#define DRIVE_TWO "drive_two"
+
+// Determine which drive to use for a chunk (round-robin based on chunk_id hash)
+static const char* select_drive(const char* chunk_id) {
+    // Simple hash of chunk_id to determine drive
+    unsigned int hash = 0;
+    for (const char* p = chunk_id; *p; p++) {
+        hash = hash * 31 + (unsigned char)*p;
+    }
+    return (hash % 2 == 0) ? DRIVE_ONE : DRIVE_TWO;
+}
 
 // Helper: duplicate string
 static char* strdup_safe(const char* s) {
@@ -309,11 +321,15 @@ static int client_write_chunk_to_server(const char* server, const char* chunk_id
     int port;
     parse_server_address(server, &host, &port);
     
+    // Determine which drive to use
+    const char* drive = select_drive(chunk_id);
+    
     int socket_fd = tcp_connect_to_server(host, port);
     
-    size_t request_len = strlen("WRITE_CHUNK ") + strlen(chunk_id) + 1 + data_len;
+    // Format: "WRITE_CHUNK <chunk_id> <drive> <data>"
+    size_t request_len = strlen("WRITE_CHUNK ") + strlen(chunk_id) + 1 + strlen(drive) + 1 + data_len;
     char* request = (char*)malloc(request_len + 1);
-    snprintf(request, request_len + 1, "WRITE_CHUNK %s ", chunk_id);
+    snprintf(request, request_len + 1, "WRITE_CHUNK %s %s ", chunk_id, drive);
     memcpy(request + strlen(request), data, data_len);
     request[request_len] = '\0';
     
@@ -324,9 +340,29 @@ static int client_write_chunk_to_server(const char* server, const char* chunk_id
     char* response = tcp_receive_data(socket_fd, 1024 * 1024, &response_len);
     tcp_close_socket(socket_fd);
     
-    free(response);
-    free(host);
-    return 1;
+    if (!response) {
+        fprintf(stderr, "Error: No response from server %s for chunk %s\n", server, chunk_id);
+        free(host);
+        return 0;
+    }
+    
+    // Check if we got an ACK
+    if (strncmp(response, "ACK", 3) == 0) {
+        // Success
+        free(response);
+        free(host);
+        return 1;
+    } else if (strncmp(response, "ERROR", 5) == 0) {
+        fprintf(stderr, "Error from server %s for chunk %s: %s\n", server, chunk_id, response);
+        free(response);
+        free(host);
+        return 0;
+    } else {
+        fprintf(stderr, "Unexpected response from server %s for chunk %s: %s\n", server, chunk_id, response);
+        free(response);
+        free(host);
+        return 0;
+    }
 }
 
 // Read chunk from server
@@ -335,10 +371,14 @@ static char* client_read_chunk_from_server(const char* server, const char* chunk
     int port;
     parse_server_address(server, &host, &port);
     
+    // Determine which drive to use
+    const char* drive = select_drive(chunk_id);
+    
     int socket_fd = tcp_connect_to_server(host, port);
     
+    // Format: "READ_CHUNK <chunk_id> <drive>"
     char request[1024];
-    snprintf(request, sizeof(request), "READ_CHUNK %s", chunk_id);
+    snprintf(request, sizeof(request), "READ_CHUNK %s %s", chunk_id, drive);
     tcp_send_data(socket_fd, request, strlen(request));
     
     size_t response_len;
@@ -567,6 +607,13 @@ char* client_read(Client* client, FileHandle* handle, size_t offset, size_t leng
         
         size_t chunk_data_len;
         char* chunk_data = client_read_chunk_from_server(chunk_entry->server, chunk_entry->chunk_id, &chunk_data_len);
+        
+        if (!chunk_data || chunk_data_len == 0) {
+            fprintf(stderr, "Error: Failed to read chunk %s from server %s\n", 
+                    chunk_entry->chunk_id, chunk_entry->server);
+            if (chunk_data) free(chunk_data);
+            break;
+        }
         
         if (chunk_data_start < chunk_data_len) {
             size_t extract_size = (chunk_data_size < (chunk_data_len - chunk_data_start)) 

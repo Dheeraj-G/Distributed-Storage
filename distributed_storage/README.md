@@ -142,7 +142,7 @@ client_destroy(client);
 
 ## Notes
 
-- Chunks are stored in memory (data servers). For production, implement disk storage.
+- Chunks are stored on disk in the `chunks/` directory (data servers). Each chunk is stored as a file named after its chunk ID.
 - Metadata is persisted to `metadata.json` in the current directory.
 - The system supports concurrent reads and writes with basic file locking.
 - Chunk size is fixed at 1 MB.

@@ -8,23 +8,52 @@
 
 bool tcp_send_data(int socket_fd, const char* data, size_t data_len) {
     uint32_t length = htonl((uint32_t)data_len);
-    send(socket_fd, &length, sizeof(length), 0);
+    ssize_t sent = send(socket_fd, &length, sizeof(length), 0);
+    if (sent != sizeof(length)) {
+        return false;
+    }
     
     size_t total_sent = 0;
     while (total_sent < data_len) {
-        ssize_t sent = send(socket_fd, data + total_sent, data_len - total_sent, 0);
+        sent = send(socket_fd, data + total_sent, data_len - total_sent, 0);
+        if (sent <= 0) {
+            return false;
+        }
         total_sent += sent;
     }
     return true;
 }
 
-char* tcp_receive_data(int socket_fd, size_t max_length_unused, size_t* out_length) {
+char* tcp_receive_data(int socket_fd, size_t max_length, size_t* out_length) {
     uint32_t length;
-    recv(socket_fd, &length, sizeof(length), MSG_WAITALL);
+    ssize_t received = recv(socket_fd, &length, sizeof(length), MSG_WAITALL);
+    if (received <= 0 || received != sizeof(length)) {
+        // Connection closed or error
+        if (out_length) *out_length = 0;
+        return NULL;
+    }
     length = ntohl(length);
     
+    // Sanity check: prevent huge allocations
+    if (length > max_length || length == 0) {
+        if (out_length) *out_length = 0;
+        return NULL;
+    }
+    
     char* buffer = (char*)malloc(length + 1);
-    recv(socket_fd, buffer, length, MSG_WAITALL);
+    if (!buffer) {
+        if (out_length) *out_length = 0;
+        return NULL;
+    }
+    
+    received = recv(socket_fd, buffer, length, MSG_WAITALL);
+    if (received <= 0 || received != (ssize_t)length) {
+        // Connection closed or error
+        free(buffer);
+        if (out_length) *out_length = 0;
+        return NULL;
+    }
+    
     buffer[length] = '\0';
     if (out_length) *out_length = length;
     return buffer;
@@ -42,8 +71,12 @@ int tcp_create_server_socket(int port) {
     address.sin_addr.s_addr = INADDR_ANY;
     address.sin_port = htons(port);
     
-    bind(server_fd, (struct sockaddr*)&address, sizeof(address));
-    listen(server_fd, 10);
+    if (bind(server_fd, (struct sockaddr*)&address, sizeof(address)) < 0) {
+        return -1;
+    }
+    if (listen(server_fd, 10) < 0) {
+        return -1;
+    }
     
     return server_fd;
 }
@@ -63,7 +96,10 @@ int tcp_connect_to_server(const char* host, int port) {
     server_address.sin_family = AF_INET;
     server_address.sin_port = htons(port);
     inet_pton(AF_INET, host, &server_address.sin_addr);
-    connect(socket_fd, (struct sockaddr*)&server_address, sizeof(server_address));
+    if (connect(socket_fd, (struct sockaddr*)&server_address, sizeof(server_address)) < 0) {
+        close(socket_fd);
+        return -1;
+    }
     
     return socket_fd;
 }

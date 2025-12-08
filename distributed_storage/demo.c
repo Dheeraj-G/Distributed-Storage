@@ -9,6 +9,8 @@
 #include <limits.h>
 #include <errno.h>
 #include <time.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 static char* get_absolute_path(const char* relative_path) {
     char* resolved_path = (char*)malloc(PATH_MAX);
@@ -16,10 +18,48 @@ static char* get_absolute_path(const char* relative_path) {
     return resolved_path;
 }
 
+// Clear chunks directory
+static void clear_chunks_directory(const char* chunks_dir) {
+    DIR* dir = opendir(chunks_dir);
+    if (!dir) {
+        // Directory doesn't exist, create it
+        mkdir(chunks_dir, 0755);
+        return;
+    }
+    
+    struct dirent* entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+            continue;
+        }
+        
+        char file_path[PATH_MAX];
+        snprintf(file_path, sizeof(file_path), "%s/%s", chunks_dir, entry->d_name);
+        
+        struct stat st;
+        if (stat(file_path, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                // Recursively remove directory
+                clear_chunks_directory(file_path);
+                rmdir(file_path);
+            } else {
+                // Remove file
+                unlink(file_path);
+            }
+        }
+    }
+    closedir(dir);
+}
+
 
 
 int main() {
     printf("=== Distributed Storage System Demo ===\n");
+    
+    // Clear chunks directory at start
+    printf("\n[0] Clearing chunks directory...\n");
+    clear_chunks_directory("chunks");
+    printf("Chunks directory cleared.\n");
     
     char* metadata_server_path = get_absolute_path("bin/metadata_server");
     char* data_server_path = get_absolute_path("bin/data_server");
